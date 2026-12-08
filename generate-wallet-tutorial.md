@@ -12,7 +12,7 @@ Write a complete tutorial in Markdown that explains what Oracle wallets are, why
 
 - The reader has OS access to a database server or client host and an Oracle Home (database or full client; note where Instant Client lacks tools).
 - The reader knows how to set `ORACLE_HOME`, `ORACLE_SID`, `TNS_ADMIN`, and `PATH`.
-- Target Oracle versions: 19c, 23ai and 26ai if it differs. Where behavior differs from older releases (11g, 12c), call it out explicitly.
+- Target Oracle versions: 19c, 23ai, and 26ai (note where 26ai behavior differs from 23ai). Where behavior differs from older releases (11g, 12c), call it out explicitly.
 - Platform: Linux. Mention Windows differences only where they matter (paths, file permissions).
 
 ## Required Sections
