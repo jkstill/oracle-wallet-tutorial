@@ -2,7 +2,7 @@
 
 Target versions: Oracle Database 19c, 23ai, and 26ai. Platform: Linux.
 
-A note on sources: the `mkstore` and `orapki` output in this tutorial was captured from a real 19c Oracle Home (19.25 Release Update, tools report version 19.4.0.0.0). The SQL output was not captured from a live database and is labeled as representative. Items you should confirm against your own version are collected in [Verify Before Use](#verify-before-use).
+A note on sources: the `mkstore` and `orapki` output in this tutorial was captured from a real 19c Oracle Home (19.25 Release Update, tools report version 19.4.0.0.0). The SEPS, certificate, and diagnostic behavior was then tested with the 19c and 23ai (23.4) tools against a 19c database and a 26ai database; see `Test-Procedure.md` and the scripts in `tests/`. The TCPS, TDE, and HTTPS walkthroughs could not be tested end to end, and SQL output in them is labeled as representative. Items you should confirm against your own version are collected in [Verify Before Use](#verify-before-use).
 
 ## Table of Contents
 
@@ -82,8 +82,8 @@ An Oracle wallet is a directory holding a password-protected PKCS#12 file, `ewal
 
 | File | Purpose | When it is read |
 |------|---------|-----------------|
-| `ewallet.p12` | PKCS#12 store, encrypted with the wallet password | By tools that change the wallet (`mkstore`, `orapki`), and by the database for a password-based TDE keystore |
-| `cwallet.sso` | Obfuscated copy of the wallet that opens without a password | By Oracle Net and the database at run time (SEPS, TCPS, `UTL_HTTP`, auto-login TDE) |
+| `ewallet.p12` | PKCS#12 store, encrypted with the wallet password | By tools that change the wallet (`mkstore`, `orapki`), and by the database for a password-based TDE keystore. Oracle Net also opens it at login when present, but does not need it. |
+| `cwallet.sso` | Obfuscated copy of the wallet that opens without a password | By Oracle Net and the database at run time (SEPS, TCPS, `UTL_HTTP`, auto-login TDE). Required for SEPS: without it the login fails with ORA-12578. |
 | `*.lck` | Lock files created by the tools in 19c | During updates; safe to leave in place |
 
 Captured from 19c after `orapki wallet create -auto_login`:
@@ -125,10 +125,10 @@ If you only have Instant Client on a host, create the wallet on a host that has 
 ### Status of `mkstore`
 
 - **19c and 21c**: `mkstore` is fully supported. `orapki` in 19c and 21c has no `secretstore` command; this was confirmed on this system (`Invalid command: secretstore`).
-- **23ai**: Oracle deprecated `mkstore` and added `orapki secretstore` commands to replace it. `mkstore` still works in 23ai.
-- **26ai**: Expected to match 23ai. This was not confirmed for this tutorial.
+- **23ai**: Oracle deprecated `mkstore` and added `orapki secretstore` commands to replace it. Tested with 23ai Free (23.4): both `mkstore` and `orapki secretstore` are present and work, and each reads wallets written by the other.
+- **26ai**: 26ai is the 23ai code base; a 26ai database reports "Release 23.26.1.0.0". Expect the 23ai tools. A 26ai client home was not available for testing.
 
-The 23ai and 26ai details could not be tested here. Run `orapki help` in your own Oracle Home to see what is available.
+Run `orapki help` in your own Oracle Home to see what is available.
 
 ---
 
@@ -160,7 +160,7 @@ mkstore [-wrl wrl] [-create] [-createSSO] [-createLSSO] [-createALO] [-delete] [
 
 #### mkstore -create
 
-Creates a new wallet. In 19c this creates both `ewallet.p12` and `cwallet.sso`, so the result is an auto-login wallet.
+Creates a new wallet. In 19c and 23ai this creates both `ewallet.p12` and `cwallet.sso`, so the result is an auto-login wallet.
 
 ```text
 mkstore -wrl <wallet_dir> -create
@@ -188,7 +188,7 @@ Adds a username and password for a connect string.
 mkstore -wrl <wallet_dir> -createCredential <connect_string> <username> [password]
 ```
 
-- `<connect_string>`: the exact text that follows `@` when you connect, usually a TNS alias.
+- `<connect_string>`: the text that follows `@` when you connect, usually a TNS alias. The match ignores case. It can also be an EZConnect string such as `dbhost01.example.com/orclpdb1`, which then works with `sqlplus /@dbhost01.example.com/orclpdb1`.
 - `<username>`: database user.
 - `[password]`: database user password. Leave it off to be prompted (recommended).
 
@@ -364,7 +364,7 @@ Trusted Certificates:
 Subject:        CN=Example Root CA,O=Example,C=US
 ```
 
-`-complete` adds the issuer, serial number, key length, and digests. It does **not** show expiry dates; see [Certificate Expiry](#certificate-expiry).
+`-complete` adds the issuer, serial number, key length, and digests. It does **not** show expiry dates, and neither does the `-details` option added in 23ai; see [Certificate Expiry](#certificate-expiry).
 
 ```text
 $ orapki wallet display -wallet /u01/app/oracle/wallets/server -complete -nologo
@@ -419,7 +419,7 @@ Add `-self_signed -validity <days>` to create a self-signed certificate instead 
 
 #### orapki wallet add (user certificate)
 
-Installs the signed certificate returned by the CA. The issuing CA certificate must already be in the wallet as a trusted certificate.
+Installs the signed certificate returned by the CA. Add the issuing CA certificate (and any intermediates) as trusted certificates first. In testing, 19c and 23ai `orapki` accepted the user certificate even with no trusted root in the wallet, but without the chain the wallet cannot present a complete certificate path. Adding the same user certificate twice gives `PKI-04004`.
 
 ```text
 orapki wallet add -wallet <dir> -user_cert -cert <file> [-pwd <pwd>]
@@ -456,7 +456,19 @@ orapki cert create -wallet <ca_wallet> -request <csr_file> -cert <cert_file>
     -validity <days> [-serial_num <n> | -serial_file <file>] [-sign_alg sha256] [-pwd <pwd>]
 ```
 
-If you leave out `-serial_num` or `-serial_file`, the 19c tool issued serial number `0`. Every certificate signed by one CA should have a unique serial number, so use `-serial_file` when you sign more than one.
+- `-serial_num <n>`: serial number, in decimal (`4242` gives serial `0x1092`).
+- `-serial_file <file>`: a file that **must already exist** and hold a decimal number. `orapki` adds 1, uses the result as the serial, and writes it back. If the file does not exist, the error is the misleading `PKI-02006: The specified directory does not exist`.
+
+If you leave out both, 19c and 23ai issue serial number `0`. Every certificate signed by one CA should have a unique serial number, so use `-serial_file` when you sign more than one:
+
+```bash
+$ echo 1000 > /u01/app/oracle/wallets/ca/serial.txt
+$ orapki cert create -wallet /u01/app/oracle/wallets/ca -request server.csr -cert server.crt \
+    -validity 825 -sign_alg sha256 -serial_file /u01/app/oracle/wallets/ca/serial.txt
+Operation is successfully completed.
+$ cat /u01/app/oracle/wallets/ca/serial.txt
+1001
+```
 
 #### orapki wallet remove
 
@@ -526,7 +538,32 @@ Valid Until:    Mon Mar 12 08:20:04 PDT 2029
 
 #### orapki secretstore (23ai and later)
 
-Not available in 19c or 21c. In 23ai, `orapki secretstore` includes commands such as `create_credential`, `list_credentials`, `modify_credential`, and `delete_credential`. These are the replacements for the `mkstore` credential commands. The exact syntax could not be tested for this tutorial. Run `orapki secretstore help` on a 23ai or 26ai home to see it.
+Not available in 19c or 21c (`Invalid command: secretstore`). These are the 23ai replacements for the `mkstore` credential commands. Syntax, from 23ai `orapki secretstore help`:
+
+```text
+orapki secretstore create_credential -wallet <dir> -pwd <wallet_pwd> -connect_string <alias> -username <user> -password <password>
+orapki secretstore modify_credential -wallet <dir> -pwd <wallet_pwd> -connect_string <alias> -username <user> -password <password>
+orapki secretstore delete_credential -wallet <dir> -pwd <wallet_pwd> -connect_string <alias>
+orapki secretstore list_credentials  -wallet <dir> -pwd <wallet_pwd>
+orapki secretstore list_entries      -wallet <dir> -pwd <wallet_pwd>
+orapki secretstore view_entry        -wallet <dir> -pwd <wallet_pwd> -alias <entry_name>
+orapki secretstore create_entry | modify_entry | delete_entry ...
+```
+
+```text
+$ orapki secretstore list_credentials -wallet /u01/app/oracle/wallets/seps -nologo
+Enter wallet password:
+List credential (index: connect_string username)
+2: orcl_rpt rpt_user
+1: orcl_app app_user
+```
+
+Tested behavior (23ai Free, 23.4):
+
+- `-pwd` can be left off; the tool then prompts for the wallet password.
+- **`-password` cannot be left off.** There is no prompt: the command prints `null` and stores nothing. So the database password must go on the command line, where `ps` can see it. If that matters, use `mkstore`, which reads the password from a prompt or standard input.
+- It does not work on an auto-login-only wallet, because it needs `ewallet.p12`.
+- `mkstore` and `orapki secretstore` read each other's wallets.
 
 ### 4.3 SQL: TDE Keystore
 
@@ -684,7 +721,7 @@ Setting `SSL_CLIENT_AUTHENTICATION = FALSE` in `listener.ora` as well as `sqlnet
 
 ### 5.4 TNS_ADMIN and Isolating Wallets
 
-Oracle Net looks for `sqlnet.ora` and `tnsnames.ora` in the directory named by `TNS_ADMIN`, and falls back to `$ORACLE_HOME/network/admin` when it is not set. Do not rely on memory for the full search order on your version; confirm it with `strace` (see [Troubleshooting](#8-troubleshooting)).
+Oracle Net looks for `sqlnet.ora` and `tnsnames.ora` in the directory named by `TNS_ADMIN`, and falls back to `$ORACLE_HOME/network/admin` when it is not set. In testing, the 19c and 23ai clients also read a per-user `~/.tnsnames.ora` if one exists. Do not rely on memory for the full search order on your version; confirm it with `strace` (see [Troubleshooting](#8-troubleshooting)).
 
 Give each application its own `TNS_ADMIN` so a SEPS `sqlnet.ora` never affects other software in the same Oracle Home:
 
@@ -701,7 +738,9 @@ $ sqlplus /@orcl_app
 
 ### 5.5 Wallet Location in the Connect String (19c and later)
 
-From 19c you can name the wallet in the connect string instead of `sqlnet.ora`.
+From 19c you can name a wallet in the connect string instead of `sqlnet.ora`.
+
+**This does not work for SEPS.** In testing with the 19c and 23ai clients, with `SQLNET.WALLET_OVERRIDE = TRUE` but no `WALLET_LOCATION` in `sqlnet.ora`, both forms below failed with `ORA-12578` for a `/@alias` login, even with a matching credential in the wallet. For SEPS, put `WALLET_LOCATION` in `sqlnet.ora`. The forms below are for TCPS; they were not tested with TCPS here.
 
 EZConnect Plus:
 
@@ -907,7 +946,10 @@ $ orapki wallet export -wallet $W/server \
 
 **Step 4: Sign the CSR with the root CA** (copy `server.csr` to the CA host)
 
+The serial file must exist before the first use; it holds the last serial number issued.
+
 ```bash
+$ [ -f $W/ca/serial.txt ] || echo 1000 > $W/ca/serial.txt
 $ orapki cert create -wallet $W/ca -request $W/server/server.csr \
     -cert $W/server/server.crt -validity 825 -sign_alg sha256 \
     -serial_file $W/ca/serial.txt -pwd 'Example#Pass1'
@@ -916,7 +958,7 @@ Operation is successfully completed.
 
 **Step 5: Install the CA and server certificates** (on `dbhost01`)
 
-The trusted root must be added before the user certificate.
+Add the trusted root before the user certificate. (`orapki` accepted them in either order in testing, but adding the chain first is the documented order.)
 
 ```bash
 $ orapki wallet add -wallet $W/server -trusted_cert -cert $W/ca/rootCA.crt -pwd 'Example#Pass1'
@@ -1231,14 +1273,15 @@ For fully unattended runs, read the passwords from a vault or secrets manager in
 
 | Error | Likely cause | Fix |
 |-------|--------------|-----|
-| `ORA-01017: invalid username/password` with `/@alias` | `SQLNET.WALLET_OVERRIDE` not set; wrong `sqlnet.ora` read; alias in the wallet differs from the one used; password changed in the database but not in the wallet | Check `TNS_ADMIN`; run `mkstore -listCredential`; confirm with `strace`; update the credential |
+| `ORA-01017: invalid username/password` with `/@alias` (23ai and later servers: "invalid credential or not authorized") | `SQLNET.WALLET_OVERRIDE` missing or `FALSE`; wrong `sqlnet.ora` read; no credential for that alias in the wallet; password changed in the database but not in the wallet | Check `TNS_ADMIN`; run `mkstore -listCredential`; confirm with `strace`; update the credential |
+| `ORA-12578: TNS:wallet open failed` (23ai client: "A wallet file was not found or failed to open") | `WALLET_LOCATION` missing from `sqlnet.ora` or pointing to a missing directory; `cwallet.sso` missing | Check `WALLET_LOCATION` in the `sqlnet.ora` actually read; make sure `cwallet.sso` exists and is readable |
 | `ORA-12154: could not resolve the connect identifier` | Alias not in the `tnsnames.ora` being read | Check `TNS_ADMIN`; `tnsping <alias>` |
 | `ORA-12162: TNS:net service name is incorrectly specified` | Local connection with `ORACLE_SID` unset, often from `sqlplus /` without `@alias` | Add `@alias`, or set `ORACLE_SID` |
 | `ORA-28759: failure to open file` | Wallet directory wrong, missing, or not readable by the process (for the listener or database, that is the `oracle` OS user on the server) | Check the path and permissions; make sure `cwallet.sso` exists |
 | `ORA-29024: Certificate validation failure` | The wallet does not trust the CA that signed the peer's certificate, or the chain is incomplete | Add the root and any intermediate CA as trusted certificates |
 | `ORA-28860: Fatal SSL error` | TLS handshake failed: version or cipher mismatch, or a non-TLS client hitting a TCPS port | Check `SSL_VERSION` on both ends; check you are connecting to the right port and protocol |
 | `ORA-29106: Cannot import PKCS #12 wallet` | `UTL_HTTP` could not open the wallet: wrong password, or a format that this release cannot read | Use an auto-login wallet with `NULL` password; recreate with the same release's `orapki` |
-| `ORA-24247: network access denied by access control list (ACL)` | No ACE for the host and user | `DBMS_NETWORK_ACL_ADMIN.APPEND_HOST_ACE` |
+| `ORA-29273: HTTP request failed` with `ORA-24247: network access denied by access control list (ACL)` | No ACE for the host and user. `UTL_HTTP.REQUEST` reports ORA-29273; call `UTL_HTTP.GET_DETAILED_SQLERRM` to see ORA-24247 | `DBMS_NETWORK_ACL_ADMIN.APPEND_HOST_ACE` |
 | `ORA-28365: wallet is not open` | TDE keystore closed | `ADMINISTER KEY MANAGEMENT SET KEYSTORE OPEN ...`; create an auto-login keystore |
 | `ORA-28374: typed master key not found in wallet` | Keystore open, but no master key for this container, or the wrong keystore is in use | `SET KEY` for the container; check `WALLET_ROOT` |
 | `ORA-46630: keystore cannot be created at the specified location` | A keystore already exists there | Use the existing keystore, or move it aside after backing it up |
@@ -1370,14 +1413,15 @@ openssl x509 -in <cert> -noout -enddate                     # certificate expiry
 
 The following points were not tested for this tutorial, or are known to change between releases. Check them against your own Oracle version.
 
-1. **23ai and 26ai `orapki secretstore`**: the command names and syntax, and whether `mkstore` is deprecated or still installed in your release. Run `orapki help` and `orapki secretstore help`.
-2. **26ai differences from 23ai**: none were confirmed. Treat 26ai as untested here.
+1. **`orapki secretstore`**: tested with 23ai Free (23.4) only. Later Release Updates may add a password prompt for `-password`. Run `orapki secretstore help` on your home.
+2. **26ai clients**: a 26ai database (23.26.1) was tested from 19c and 23ai clients, with no differences found. A 26ai client home was not tested.
 3. **`ENCRYPTION_WALLET_LOCATION` and `WALLET_LOCATION` on the server**: deprecated from 19c / 21c in favor of `WALLET_ROOT`. Check whether they are desupported in your release.
 4. **`WALLET_ROOT/tls` for database TLS**: in 21c and later the database can find its TLS wallet under `WALLET_ROOT/tls`. Check the Security Guide for your release before relying on it.
 5. **TLS 1.3**: `SSL_VERSION = 1.3` support and default versions in 23ai and 26ai.
 6. **`SSL_SERVER_DN_MATCH` matching rules**: how the server certificate is matched to the host name or service name changed between releases. Setting `SSL_SERVER_CERT_DN` explicitly avoids the question.
-7. **EZConnect Plus and `SECURITY` section parameter names** (`wallet_location`, `MY_WALLET_DIRECTORY`, `ssl_server_cert_dn`) for your client version.
-8. **`UTL_HTTP.SET_WALLET('system:')`** use of the OS certificate store in 23ai and later.
+7. **EZConnect Plus and `SECURITY` section parameter names** (`wallet_location`, `MY_WALLET_DIRECTORY`, `ssl_server_cert_dn`) for TCPS. Tested only for SEPS, where they are not used.
+8. **`UTL_HTTP.SET_WALLET('system:')`** use of the OS certificate store in 23ai and later. It raised no error on 19c or 26ai, but that proves nothing, because the wallet is only used when a request is made.
 9. **Gradual Database Password Rollover** in 19c: confirm your Release Update is 19.12 or later.
 10. **SQL output** in walkthroughs 6.1, 6.3, 6.4, and 6.5 is representative, not captured. Column widths and exact values will differ.
 11. **`IDENTIFIED BY EXTERNAL STORE`** for TDE: setup steps for the external store differ by release; follow the Advanced Security Guide for your version.
+12. **Not tested end to end**: TCPS (walkthrough 6.3 steps 7 and 8), TDE (6.5), network ACL setup and a successful HTTPS call (6.4), RMAN and Data Pump with SEPS, and a local auto-login wallet on another host. See `Test-Procedure.md`.
