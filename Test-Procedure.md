@@ -35,6 +35,13 @@ Test wallets, network files, traces and logs are created under `tests/work/`. It
 
 ## How to Run
 
+The database defaults in `tests/lib.sh` are placeholders. Set `DB19` and `DB26` to EZConnect strings for your own databases first:
+
+```bash
+$ export DB19=db19host.example.com/pdb1.example.com
+$ export DB26=db26host.example.com/pdb1.example.com
+```
+
 ```bash
 $ cd tests
 $ ./run-all.sh
